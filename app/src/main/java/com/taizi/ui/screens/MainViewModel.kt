@@ -1,5 +1,6 @@
 package com.taizi.ui.screens
 
+import com.taizi.ui.DualScreen
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -246,9 +247,23 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    // Display Taizi was moved to for the guard (Retroid Duo bottom panel).
+    private var guardDisplayId: Int? = null
+
     fun launchGame(game: Game) {
         viewModelScope.launch {
-            val result = repository.launchGame(game)
+            val guarded = game.systemId in _nowPlayingSystems.value
+            val guardDisplay = if (guarded) DualScreen.guardDisplayId(appContext) else null
+            // Taizi moves first so the emulator, started last, keeps input focus.
+            if (guardDisplay != null) DualScreen.moveTaizi(appContext, guardDisplay)
+            val result = repository.launchGame(
+                game,
+                displayId = if (guardDisplay != null) android.view.Display.DEFAULT_DISPLAY else null
+            )
+            if (result.isFailure && guardDisplay != null) {
+                DualScreen.moveTaizi(appContext, android.view.Display.DEFAULT_DISPLAY)
+            }
+            if (result.isSuccess) guardDisplayId = guardDisplay
             if (result.isFailure) {
                 // A dead player is the overwhelmingly likely cause, and it's
                 // fixable, so offer the fallback right here instead of letting
@@ -295,6 +310,12 @@ class MainViewModel @Inject constructor(
 
     fun dismissNowPlaying() {
         _nowPlaying.value = null
+        // Back on the main panel, over the game, like leaving the guard on the RG DS
+        // returns to browsing.
+        if (guardDisplayId != null) {
+            guardDisplayId = null
+            DualScreen.moveTaizi(appContext, android.view.Display.DEFAULT_DISPLAY)
+        }
     }
 
     /**

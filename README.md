@@ -39,7 +39,7 @@
 - **Multi-disc support** — `.m3u` playlists and multi-file games handled gracefully
 - **BIOS checking** — warns when required firmware is missing
 - **Real-time sync** — `FileObserver` watches your ROM folders for live updates
-- **Dual-screen ready** — built for RG DS and similar clamshell Android handhelds
+- **Dual-screen ready** — built for RG DS, Retroid Pocket Duo / Duo Lite and similar dual-screen Android handhelds
 - **Tiny footprint** — ~4 MB APK, no bloat
 
 ## Screenshots
