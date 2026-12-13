@@ -1,5 +1,8 @@
 package com.taizi.ui.screens
 
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.map
 import com.taizi.ui.DualScreen
 import android.content.Context
 import androidx.lifecycle.ViewModel
@@ -104,6 +107,23 @@ class MainViewModel @Inject constructor(
 
     private val _gamesLayout = MutableStateFlow(LibraryLayout.GRID)
     val gamesLayout: StateFlow<LibraryLayout> = _gamesLayout.asStateFlow()
+
+    /** Library stats for the bottom-screen dashboard (Retroid Pocket Duo). */
+    val bottomUiData: StateFlow<BottomUiData> = _uiState.map { state ->
+        when (state) {
+            is MainUiState.LibraryLoaded -> {
+                val lib = state.library
+                BottomUiData(
+                    systemsCount = lib.systems.size,
+                    totalGames = lib.gamesBySystem.values.sumOf { it.size },
+                    favoritesCount = lib.gamesBySystem.values.sumOf { games -> games.count { it.favorite } },
+                    isLibraryLoaded = true
+                )
+            }
+            MainUiState.Scanning -> BottomUiData(isScanning = true)
+            else -> BottomUiData()
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, BottomUiData())
 
     private val _nowPlaying = MutableStateFlow<NowPlaying?>(null)
     val nowPlaying: StateFlow<NowPlaying?> = _nowPlaying.asStateFlow()

@@ -21,17 +21,20 @@ import com.taizi.MainActivity
 object DualScreen {
 
     // "Retroid Pocket Duo", "Retroid Pocket Duo Lite"
-    private fun isRetroidDuo(): Boolean =
+    fun isRetroidDuo(): Boolean =
         Build.MODEL.startsWith("Retroid Pocket Duo", ignoreCase = true)
 
     /** The panel Taizi's guard should move to, or null when there isn't one. */
     fun guardDisplayId(context: Context): Int? {
         if (!isRetroidDuo()) return null
-        return context.getSystemService(DisplayManager::class.java)
+        return secondaryDisplay(context)?.displayId
+    }
+
+    /** The bottom panel: first non-default presentation display that's on. */
+    fun secondaryDisplay(context: Context): Display? =
+        context.getSystemService(DisplayManager::class.java)
             .getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
             .firstOrNull { it.displayId != Display.DEFAULT_DISPLAY && it.state != Display.STATE_OFF }
-            ?.displayId
-    }
 
     /** Moves Taizi's (singleTask) activity to [displayId]. */
     fun moveTaizi(context: Context, displayId: Int) {
