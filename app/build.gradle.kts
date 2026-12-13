@@ -89,6 +89,16 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // Release code (R8, non-debuggable) installed beside the real app, for
+        // measuring on-device performance. Debug builds run Compose several
+        // times slower and aren't representative.
+        create("profile") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".profile"
+            versionNameSuffix = "-profile"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
     }
 
     compileOptions {
