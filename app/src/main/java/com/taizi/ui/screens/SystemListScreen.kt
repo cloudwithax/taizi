@@ -140,7 +140,6 @@ fun SystemListScreen(
     // A rescan can shrink the list under a remembered selection.
     val selected = focusedIndex.coerceIn(0, systems.lastIndex)
     val focused = systems[selected]
-    LaunchedEffect(focused) { viewModel.setCompanionFocus(CompanionFocus.SystemFocus(focused)) }
     // Every layout shares one selection, so switching keeps the same system.
     val onFocusChange: (Int) -> Unit = {
         focusedIndex = it

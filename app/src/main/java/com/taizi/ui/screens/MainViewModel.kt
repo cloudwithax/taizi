@@ -31,12 +31,6 @@ data class ScanProgress(
 /**
  * Snapshot of the game handed to the emulator, shown by the Now Playing screen.
  */
-sealed interface CompanionFocus {
-    data object Idle : CompanionFocus
-    data class SystemFocus(val system: System) : CompanionFocus
-    data class GameFocus(val game: Game, val system: System?) : CompanionFocus
-}
-
 data class NowPlaying(
     val game: Game,
     val systemId: String,
@@ -109,11 +103,6 @@ class MainViewModel @Inject constructor(
 
     private val _gamesLayout = MutableStateFlow(LibraryLayout.GRID)
     val gamesLayout: StateFlow<LibraryLayout> = _gamesLayout.asStateFlow()
-
-    private val _companionFocus = MutableStateFlow<CompanionFocus>(CompanionFocus.Idle)
-    /** What the secondary (companion) display should show for the current selection. */
-    val companionFocus: StateFlow<CompanionFocus> = _companionFocus.asStateFlow()
-    fun setCompanionFocus(focus: CompanionFocus) { _companionFocus.value = focus }
 
     private val _nowPlaying = MutableStateFlow<NowPlaying?>(null)
     val nowPlaying: StateFlow<NowPlaying?> = _nowPlaying.asStateFlow()
