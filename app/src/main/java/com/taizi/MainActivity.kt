@@ -24,7 +24,6 @@ import android.view.KeyEvent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.taizi.ui.companion.CompanionDisplay
 import com.taizi.ui.components.BackHoldGate
 import com.taizi.ui.screens.FolderPickerDialog
 import com.taizi.ui.screens.MainScreen
@@ -51,7 +50,6 @@ class MainActivity : ComponentActivity() {
         storagePermissionGranted.value = hasStoragePermission()
 
         hideSystemBars()
-        CompanionDisplay(this, viewModel).attach()
 
         setContent {
             TaiziTheme {
