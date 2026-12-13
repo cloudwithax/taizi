@@ -77,6 +77,13 @@ import com.taizi.ui.theme.TaiziTheme
 fun MainScreen(viewModel: MainViewModel, onSelectFolder: () -> Unit = {}) {
     val uiState by viewModel.uiState.collectAsState()
     val currentScreen by viewModel.currentScreen.collectAsState()
+    // Library and game list publish their own focus; everything else idles the companion display.
+    val screenOwnsCompanion = currentScreen is Screen.SystemList || currentScreen is Screen.GameList
+    LaunchedEffect(screenOwnsCompanion, uiState is MainUiState.LibraryLoaded) {
+        if (!screenOwnsCompanion || uiState !is MainUiState.LibraryLoaded) {
+            viewModel.setCompanionFocus(CompanionFocus.Idle)
+        }
+    }
     val scanProgress by viewModel.scanProgress.collectAsState()
     val nowPlaying by viewModel.nowPlaying.collectAsState()
     val scrapeStatus by viewModel.scrapeStatus.collectAsState()

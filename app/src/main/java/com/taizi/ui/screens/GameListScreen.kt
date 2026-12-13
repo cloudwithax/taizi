@@ -175,6 +175,14 @@ fun GameListScreen(
             focusedIndex = (filteredGames.size - 1).coerceAtLeast(0)
         }
     }
+    val focusedGame = filteredGames.getOrNull(focusedIndex)
+    LaunchedEffect(focusedGame, system) {
+        viewModel.setCompanionFocus(
+            focusedGame?.let { CompanionFocus.GameFocus(it, system) }
+                ?: system?.let { CompanionFocus.SystemFocus(it) }
+                ?: CompanionFocus.Idle
+        )
+    }
     LaunchedEffect(systemId) {
         if (filteredGames.isNotEmpty()) {
             try { gridFocusRequester.requestFocus() } catch (_: Throwable) { }
