@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,6 +40,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,8 +71,14 @@ private data class StorageVolume(
 private data class DirEntry(
     val file: File,
     val name: String,
-    val childCount: Int
+    val childCount: Int = 0
 )
+
+private fun listDirectories(path: String): List<DirEntry> =
+    File(path).listFiles { f -> !f.name.startsWith(".") && f.isDirectory }
+        ?.map { DirEntry(it, it.name) }
+        ?.sortedBy { it.name.lowercase() }
+        ?: emptyList()
 
 private fun detectStorageVolumes(): List<StorageVolume> {
     val volumes = mutableListOf<StorageVolume>()
@@ -133,23 +143,14 @@ fun FolderPickerDialog(
     // Show volume selection when at root level; show directory contents otherwise
     val isAtRoot = showingVolumes || currentPath == "/" || currentPath == "/storage"
 
-    val directories = remember(currentPath) {
-        val dir = File(currentPath)
-        if (dir.exists() && dir.isDirectory) {
-            dir.listFiles()
-                ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                ?.map { file ->
-                    val childDirs = file.listFiles()?.count {
-                        it.isDirectory && !it.name.startsWith(".")
-                    } ?: 0
-                    DirEntry(file, file.name, childDirs)
-                }
-                ?.sortedBy { it.name.lowercase() }
-                ?: emptyList()
-        } else {
-            emptyList()
-        }
+    // Listing runs off the main thread, one directory read per navigation.
+    // SD cards go through FUSE, so per-child reads (the old subfolder counts)
+    // cost seconds on large ROM roots.
+    val listing by produceState<List<DirEntry>?>(initialValue = null, currentPath) {
+        value = null
+        value = withContext(Dispatchers.IO) { listDirectories(currentPath) }
     }
+    val directories = listing.orEmpty()
 
     val parentFile = remember(currentPath) {
         val parent = File(currentPath).parentFile
@@ -160,7 +161,7 @@ fun FolderPickerDialog(
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color.Transparent
+        color = MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopAppBar(
@@ -320,7 +321,22 @@ fun FolderPickerDialog(
                         )
                     }
 
-                    if (directories.isEmpty()) {
+                    if (listing == null) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = BrandAccent,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                    } else if (directories.isEmpty()) {
                         item {
                             Box(
                                 modifier = Modifier
