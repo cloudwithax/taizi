@@ -64,7 +64,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import android.view.HapticFeedbackConstants
+import com.taizi.ui.components.Haptics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
@@ -233,7 +233,7 @@ private fun ColumnScope.SystemCarousel(
         val target = (base + delta).coerceIn(0, systems.lastIndex)
         if (target == base) return false
         pendingPage = target
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        Haptics.tick(view)
         pageScrollJob?.cancel()
         pageScrollJob = scope.launch(FullMotionScale) {
             try {
@@ -352,7 +352,7 @@ private fun SystemGrid(
                         else -> return@onKeyEvent false
                     }
                     if (target != curr) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        Haptics.tick(view)
                         onFocusChange(target)
                         scope.launch {
                             val layout = gridState.layoutInfo
@@ -791,7 +791,7 @@ private fun PagerDots(
                     val startX = longPress.position.x
                     scrubFrac = originPage.toFloat()
                     scrubbing = true
-                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    Haptics.longPress(view)
                     var lastPage = originPage
 
                     try {
@@ -808,7 +808,7 @@ private fun PagerDots(
                             val target = cont.roundToInt().coerceIn(0, count - 1)
                             if (target != lastPage) {
                                 lastPage = target
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                Haptics.tick(view)
                                 scope.launch { pagerState.scrollToPage(target) }
                             }
                         }
