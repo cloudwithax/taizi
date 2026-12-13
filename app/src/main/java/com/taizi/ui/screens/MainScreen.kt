@@ -87,8 +87,11 @@ fun MainScreen(viewModel: MainViewModel, onSelectFolder: () -> Unit = {}) {
 
     // Gesture-nav Back is swallowed while the guard is up; the hardware key is
     // consumed in MainActivity so it can be held instead.
-    BackHandler(enabled = nowPlaying != null) { }
-    BackHandler(enabled = nowPlaying == null) {
+    val guardOnBottomPanel by viewModel.guardOnBottomPanel.collectAsState()
+    // On the Retroid Duo the guard is on the bottom panel; the launcher here stays usable.
+    val guardHere = nowPlaying != null && !guardOnBottomPanel
+    BackHandler(enabled = guardHere) { }
+    BackHandler(enabled = !guardHere) {
         if (currentScreen !is Screen.SystemList) viewModel.navigateBack()
     }
 
@@ -173,7 +176,7 @@ fun MainScreen(viewModel: MainViewModel, onSelectFolder: () -> Unit = {}) {
                     .padding(horizontal = 24.dp, vertical = 20.dp)
             )
 
-            nowPlaying?.let { playing ->
+            nowPlaying?.takeIf { !guardOnBottomPanel }?.let { playing ->
                 NowPlayingScreen(
                     game = playing.game,
                     systemId = playing.systemId,

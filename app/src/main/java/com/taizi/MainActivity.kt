@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
         storagePermissionGranted.value = hasStoragePermission()
 
         hideSystemBars()
-        DashboardDisplay(this, viewModel).attach()
+        dashboardDisplay = DashboardDisplay(this, viewModel).also { it.attach() }
 
         setContent {
             TaiziTheme {
@@ -118,30 +118,17 @@ class MainActivity : ComponentActivity() {
      * down/up edges are forwarded — a stray tap does nothing, and the screen
      * closes solely on a sustained hold.
      */
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+    private var dashboardDisplay: DashboardDisplay? = null
 
-        if (BackHoldGate.isArmed) {
-            when (event.action) {
-                KeyEvent.ACTION_DOWN -> BackHoldGate.press()
-                KeyEvent.ACTION_UP -> BackHoldGate.release()
-            }
-            return true
-        }
-
-        // Swallow what's left of the press that just closed the guard: its own
-        // auto-repeats and its release. A fresh press (repeatCount 0) always
-        // gets through, so a missed release can't wedge the Back button.
-        if (BackHoldGate.isDraining) {
-            if (event.action == KeyEvent.ACTION_UP) {
-                BackHoldGate.endDrain()
-                return true
-            }
-            if (event.repeatCount > 0) return true
-            BackHoldGate.endDrain()
-        }
-        return super.dispatchKeyEvent(event)
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        dashboardDisplay?.onTopResumedChanged(isTopResumedActivity)
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        // On the Retroid Duo the guard (and its Back hold) lives on the bottom panel.
+        (!viewModel.guardOnBottomPanel.value && BackHoldGate.consume(event)) ||
+            super.dispatchKeyEvent(event)
 
     private fun hasStoragePermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

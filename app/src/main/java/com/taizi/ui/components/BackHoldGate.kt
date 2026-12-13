@@ -1,5 +1,6 @@
 package com.taizi.ui.components
 
+import android.view.KeyEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,6 +44,36 @@ object BackHoldGate {
     fun drainUntilRelease() { isDraining = true }
 
     fun endDrain() { isDraining = false }
+
+    /**
+     * Routes a hardware Back event while the guard is up (or draining after it
+     * closed). Returns true when the event was consumed. Shared by MainActivity
+     * and the Retroid Duo bottom-panel window that hosts the guard there.
+     */
+    fun consume(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_BACK) return false
+
+        if (isArmed) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> press()
+                KeyEvent.ACTION_UP -> release()
+            }
+            return true
+        }
+
+        // Swallow what's left of the press that just closed the guard: its own
+        // auto-repeats and its release. A fresh press (repeatCount 0) always
+        // gets through, so a missed release can't wedge the Back button.
+        if (isDraining) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                endDrain()
+                return true
+            }
+            if (event.repeatCount > 0) return true
+            endDrain()
+        }
+        return false
+    }
 
     fun press() {
         if (_armed.value) _pressed.value = true

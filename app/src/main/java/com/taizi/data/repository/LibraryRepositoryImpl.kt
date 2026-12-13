@@ -650,7 +650,7 @@ class LibraryRepositoryImpl(
         }
     }
 
-    override suspend fun launchGame(game: Game, displayId: Int?): Result<Unit> = withContext(Dispatchers.Main) {
+    override suspend fun launchGame(game: Game): Result<Unit> = withContext(Dispatchers.Main) {
         try {
             val currentLibrary = _library.value
             val system = currentLibrary.systems.find { it.id == game.systemId }
@@ -664,11 +664,7 @@ class LibraryRepositoryImpl(
             pm.getPackageInfo(packageName, 0) // Will throw if not installed
 
             val intent = buildLaunchIntent(system, packageName, game)
-            if (displayId != null) {
-                context.startActivity(intent, com.taizi.ui.DualScreen.launchOn(displayId))
-            } else {
-                context.startActivity(intent)
-            }
+            context.startActivity(intent)
 
             // Update play count
             updateGamePlayStats(game.path, game.playCount + 1, java.lang.System.currentTimeMillis())

@@ -14,8 +14,7 @@ interface LibraryRepository {
         onProgress: ((gameName: String, systemName: String, count: Int, total: Int) -> Unit)? = null
     ): Result<Library>
     suspend fun refreshSystem(systemId: String): Result<Library>
-    /** [displayId] pins the emulator to a display; null lets Android pick. */
-    suspend fun launchGame(game: Game, displayId: Int? = null): Result<Unit>
+    suspend fun launchGame(game: Game): Result<Unit>
     suspend fun updateGamePlayStats(gamePath: String, playCount: Int, lastPlayed: Long): Result<Unit>
     suspend fun updateGameFavorite(gamePath: String, favorite: Boolean): Result<Unit>
     suspend fun getEmulatorConfig(systemId: String): EmulatorConfig?
