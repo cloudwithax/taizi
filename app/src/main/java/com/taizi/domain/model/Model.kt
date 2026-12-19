@@ -110,7 +110,15 @@ data class EmulatorConfig(
     val type: String,
     val packageName: String?,
     val core: String? = null,
-    val isInstalled: Boolean = false
+    val isInstalled: Boolean = false,
+    val isCustom: Boolean = false,
+    val activityName: String? = null,
+    val useContentUri: Boolean = false
+)
+
+data class InstalledApp(
+    val label: String,
+    val packageName: String
 )
 
 /**

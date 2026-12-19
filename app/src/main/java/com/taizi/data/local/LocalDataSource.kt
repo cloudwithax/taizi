@@ -33,6 +33,8 @@ class LocalDataSource(private val context: Context) {
         val SCRAPER_ACCOUNT = stringPreferencesKey("scraper_account")
         val CUSTOM_MAPPINGS = stringPreferencesKey("custom_mappings")
         val EMULATOR_OVERRIDES = stringPreferencesKey("emulator_overrides")
+        val CUSTOM_PLAYERS = stringPreferencesKey("custom_players")
+        val GAME_PATH_OVERRIDES = stringPreferencesKey("game_path_overrides")
         val LIBRARY_CACHE = stringPreferencesKey("library_cache_json")
         val NOW_PLAYING_SYSTEMS = stringSetPreferencesKey("now_playing_systems")
         val SYSTEMS_LAYOUT = stringPreferencesKey("systems_layout")
@@ -140,6 +142,45 @@ class LocalDataSource(private val context: Context) {
     suspend fun saveEmulatorOverrides(overrides: Map<String, EmulatorConfig>) {
         context.dataStore.edit { prefs ->
             prefs[EMULATOR_OVERRIDES] = gson.toJson(overrides)
+        }
+    }
+
+    // User-added custom players per system id.
+    suspend fun getCustomPlayers(): Map<String, List<EmulatorConfig>> {
+        val prefs = context.dataStore.data.first()
+        val json = prefs[CUSTOM_PLAYERS] ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, List<EmulatorConfig>>>() {}.type
+            @Suppress("OVERLOAD_RESOLUTION_AMBIGUITY")
+            gson.fromJson(json, type) as? Map<String, List<EmulatorConfig>> ?: emptyMap()
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    suspend fun saveCustomPlayers(players: Map<String, List<EmulatorConfig>>) {
+        context.dataStore.edit { prefs ->
+            prefs[CUSTOM_PLAYERS] = gson.toJson(players)
+        }
+    }
+
+    // Per-game file path overrides (original scanned path -> custom path).
+    // Kept separate from the library cache so rescans preserve manual path edits.
+    suspend fun getGamePathOverrides(): Map<String, String> {
+        val prefs = context.dataStore.data.first()
+        val json = prefs[GAME_PATH_OVERRIDES] ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, String>>() {}.type
+            @Suppress("OVERLOAD_RESOLUTION_AMBIGUITY")
+            gson.fromJson(json, type) as? Map<String, String> ?: emptyMap()
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    suspend fun saveGamePathOverrides(overrides: Map<String, String>) {
+        context.dataStore.edit { prefs ->
+            prefs[GAME_PATH_OVERRIDES] = gson.toJson(overrides)
         }
     }
 }

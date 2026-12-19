@@ -20,11 +20,15 @@ import com.taizi.ui.components.focusHighlight
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.taizi.BuildConfig
+import com.taizi.data.notifications.TaiziNotificationListener
 import com.taizi.data.update.UpdateDownloadState
 import com.taizi.domain.model.System
 
@@ -46,12 +50,14 @@ fun SettingsScreen(
     val updateDownloadState by viewModel.updateDownloadState.collectAsState()
     val updateCheckResult by viewModel.updateCheckResult.collectAsState()
     val players by viewModel.playersForSystem.collectAsState()
+    val installedApps by viewModel.installedApps.collectAsState()
     val playerIssues by viewModel.playerIssues.collectAsState()
 
     playerSystem?.let { sys ->
         PlayerPickerDialog(
             system = sys,
             players = players,
+            installedApps = installedApps,
             onSelect = {
                 viewModel.setSystemPlayer(sys.id, it)
                 playerSystem = null
@@ -59,6 +65,16 @@ fun SettingsScreen(
             onUseDefault = {
                 viewModel.resetSystemPlayer(sys.id)
                 playerSystem = null
+            },
+            onAddCustom = {
+                viewModel.addCustomPlayer(sys.id, it)
+                playerSystem = null
+            },
+            onRemoveCustom = {
+                viewModel.removeCustomPlayer(sys.id, it)
+            },
+            onOpenCustomPicker = {
+                viewModel.loadInstalledApps()
             },
             onDismiss = { playerSystem = null }
         )
@@ -307,6 +323,34 @@ fun SettingsScreen(
 
             item {
                 SettingsSection(title = "System") {
+                    var notificationAccessGranted by remember {
+                        mutableStateOf(TaiziNotificationListener.isAccessGranted(context))
+                    }
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                notificationAccessGranted = TaiziNotificationListener.isAccessGranted(context)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    SettingsItem(
+                        title = "Status Bar Notifications",
+                        subtitle = if (notificationAccessGranted) {
+                            "Enabled · showing active notification icons"
+                        } else {
+                            "Grant notification access to show status bar icons"
+                        },
+                        icon = MaterialIcons.Filled.Notifications,
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        }
+                    )
                     SettingsItem(
                         title = "Set as Default Launcher",
                         subtitle = "Replace home screen with Taizi",

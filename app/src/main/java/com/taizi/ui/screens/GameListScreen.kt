@@ -3,9 +3,11 @@ package com.taizi.ui.screens
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -79,6 +82,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +101,8 @@ import com.taizi.ui.components.focusHighlight
 import com.taizi.ui.components.layoutIcon
 import com.taizi.ui.theme.accentFor
 import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -121,9 +127,11 @@ fun GameListScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var showFavoritesOnly by remember { mutableStateOf(false) }
     var randomPick by remember { mutableStateOf<Game?>(null) }
+    var editingGame by remember { mutableStateOf<Game?>(null) }
     var playerPickerOpen by remember { mutableStateOf(false) }
     val layout by viewModel.gamesLayout.collectAsState()
     val players by viewModel.playersForSystem.collectAsState()
+    val installedApps by viewModel.installedApps.collectAsState()
 
     // Re-check on entry so the warning is accurate even if an emulator was
     // removed while Taizi stayed in the foreground.
@@ -135,6 +143,7 @@ fun GameListScreen(
         PlayerPickerDialog(
             system = system,
             players = players,
+            installedApps = installedApps,
             onSelect = {
                 viewModel.setSystemPlayer(system.id, it)
                 playerPickerOpen = false
@@ -142,6 +151,16 @@ fun GameListScreen(
             onUseDefault = {
                 viewModel.resetSystemPlayer(system.id)
                 playerPickerOpen = false
+            },
+            onAddCustom = {
+                viewModel.addCustomPlayer(system.id, it)
+                playerPickerOpen = false
+            },
+            onRemoveCustom = {
+                viewModel.removeCustomPlayer(system.id, it)
+            },
+            onOpenCustomPicker = {
+                viewModel.loadInstalledApps()
             },
             onDismiss = { playerPickerOpen = false }
         )
@@ -180,13 +199,32 @@ fun GameListScreen(
             try { gridFocusRequester.requestFocus() } catch (_: Throwable) { }
         }
     }
-    // The Now Playing guard takes focus while it's up; hand it back to the grid
-    // so the d-pad keeps working after the player holds Back.
+    // The Now Playing guard or edit dialog takes focus while it's up; hand it
+    // back to the grid so the d-pad keeps working afterwards.
     val guardUp by viewModel.nowPlaying.collectAsState()
-    LaunchedEffect(guardUp == null) {
-        if (guardUp == null && filteredGames.isNotEmpty()) {
+    LaunchedEffect(guardUp == null, editingGame == null) {
+        if (guardUp == null && editingGame == null && filteredGames.isNotEmpty()) {
             try { gridFocusRequester.requestFocus() } catch (_: Throwable) { }
         }
+    }
+
+    editingGame?.let { target ->
+        val targetSystemName = remember(uiState, target.systemId) {
+            viewModel.getSystemById(target.systemId)?.name ?: system?.name ?: target.systemId
+        }
+        EditGameDialog(
+            game = target,
+            systemName = targetSystemName,
+            accent = accentFor(target.systemId).primary,
+            onSave = { updated ->
+                viewModel.updateGame(target.path, target.systemId, updated)
+                editingGame = null
+            },
+            onScrape = { draft, callback ->
+                viewModel.scrapeSingleGame(draft, callback)
+            },
+            onDismiss = { editingGame = null }
+        )
     }
 
     Column(
@@ -278,6 +316,10 @@ fun GameListScreen(
                 (maxHeight - edge * 2 - gap * (rowCount - 1)) / rowCount
             ).coerceAtLeast(72.dp)
 
+            var confirmHoldJob by remember { mutableStateOf<Job?>(null) }
+            var confirmHoldTriggered by remember { mutableStateOf(false) }
+            var confirmHeldGame by remember { mutableStateOf<Game?>(null) }
+
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columnCount),
                 state = gridState,
@@ -286,9 +328,47 @@ fun GameListScreen(
                     .focusRequester(gridFocusRequester)
                     .focusable()
                     .onKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown || filteredGames.isEmpty()) {
+                        if (filteredGames.isEmpty()) return@onKeyEvent false
+                        val isConfirmKey = event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter ||
+                            event.key == Key.DirectionCenter ||
+                            event.key == Key.ButtonA
+                        if (isConfirmKey) {
+                            when (event.type) {
+                                KeyEventType.KeyDown -> {
+                                    if (event.nativeKeyEvent.repeatCount == 0) {
+                                        val curr = focusedIndex.coerceIn(0, filteredGames.size - 1)
+                                        confirmHoldTriggered = false
+                                        confirmHeldGame = filteredGames[curr]
+                                        confirmHoldJob?.cancel()
+                                        confirmHoldJob = coroutineScope.launch {
+                                            delay(450L)
+                                            confirmHoldTriggered = true
+                                            editingGame = confirmHeldGame
+                                        }
+                                    }
+                                    return@onKeyEvent true
+                                }
+                                KeyEventType.KeyUp -> {
+                                    confirmHoldJob?.cancel()
+                                    confirmHoldJob = null
+                                    val gameToLaunch = if (!confirmHoldTriggered) confirmHeldGame else null
+                                    confirmHeldGame = null
+                                    confirmHoldTriggered = false
+                                    if (gameToLaunch != null) onGameClick(gameToLaunch)
+                                    return@onKeyEvent true
+                                }
+                                else -> return@onKeyEvent false
+                            }
+                        }
+
+                        if (event.type != KeyEventType.KeyDown) {
                             return@onKeyEvent false
                         }
+                        confirmHoldJob?.cancel()
+                        confirmHoldJob = null
+                        confirmHeldGame = null
+                        confirmHoldTriggered = false
                         val curr = focusedIndex.coerceIn(0, filteredGames.size - 1)
                         val target = when (event.key) {
                             Key.DirectionDown ->
@@ -303,10 +383,6 @@ fun GameListScreen(
                             Key.DirectionLeft -> {
                                 val p = curr - 1
                                 if (p < 0 || p / columnCount != curr / columnCount) curr else p
-                            }
-                            Key.Enter, Key.NumPadEnter, Key.DirectionCenter -> {
-                                onGameClick(filteredGames[curr])
-                                return@onKeyEvent true
                             }
                             else -> return@onKeyEvent false
                         }
@@ -338,12 +414,14 @@ fun GameListScreen(
                         accent = accent.primary,
                         isFocused = index == focusedIndex,
                         onClick = { onGameClick(game) },
+                        onLongClick = { editingGame = game },
                         onFavoriteClick = { viewModel.toggleFavorite(game.path, !game.favorite) }
                     ) else GameCard(
                         game = game,
                         accent = accent.primary,
                         isFocused = index == focusedIndex,
                         onClick = { onGameClick(game) },
+                        onLongClick = { editingGame = game },
                         onFavoriteClick = { viewModel.toggleFavorite(game.path, !game.favorite) },
                         cardHeight = cardHeight
                     )
@@ -586,15 +664,18 @@ private fun SearchField(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GameCard(
     game: Game,
     accent: Color,
     onClick: () -> Unit,
     onFavoriteClick: (Boolean) -> Unit,
+    onLongClick: () -> Unit = {},
     isFocused: Boolean = false,
     cardHeight: Dp? = null
 ) {
+    val haptic = LocalHapticFeedback.current
     val focusScale by animateFloatAsState(
         targetValue = if (isFocused) 1.04f else 1f,
         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
@@ -609,7 +690,13 @@ internal fun GameCard(
                 if (isFocused) Modifier.border(2.dp, accent, RoundedCornerShape(14.dp))
                 else Modifier.focusHighlight(shape = RoundedCornerShape(14.dp), accent = accent)
             )
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            )
     ) {
         Box(
             modifier = Modifier
@@ -699,14 +786,17 @@ internal fun GameCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GameRow(
     game: Game,
     accent: Color,
     onClick: () -> Unit,
     onFavoriteClick: (Boolean) -> Unit,
+    onLongClick: () -> Unit = {},
     isFocused: Boolean = false
 ) {
+    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
@@ -718,7 +808,13 @@ private fun GameRow(
                 else MaterialTheme.colorScheme.surface
             )
             .then(if (isFocused) Modifier.border(2.dp, accent, shape) else Modifier)
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            )
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

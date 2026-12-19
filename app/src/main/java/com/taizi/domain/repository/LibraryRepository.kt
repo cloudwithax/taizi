@@ -17,10 +17,15 @@ interface LibraryRepository {
     suspend fun launchGame(game: Game): Result<Unit>
     suspend fun updateGamePlayStats(gamePath: String, playCount: Int, lastPlayed: Long): Result<Unit>
     suspend fun updateGameFavorite(gamePath: String, favorite: Boolean): Result<Unit>
+    suspend fun updateGame(originalPath: String, systemId: String, updated: Game): Result<Game>
+    suspend fun scrapeSingleGame(game: Game): Result<Game?>
     suspend fun getEmulatorConfig(systemId: String): EmulatorConfig?
     suspend fun setEmulatorConfig(systemId: String, config: EmulatorConfig)
     suspend fun resetEmulatorConfig(systemId: String): EmulatorConfig?
     suspend fun getPlayersForSystem(systemId: String): List<EmulatorConfig>
+    suspend fun addCustomPlayer(systemId: String, config: EmulatorConfig)
+    suspend fun removeCustomPlayer(systemId: String, config: EmulatorConfig)
+    suspend fun getInstalledApps(): List<InstalledApp>
     suspend fun auditPlayers(): List<PlayerIssue>
     suspend fun repairPlayers(systemIds: List<String>): Int
     suspend fun getCustomMappings(): Map<String, String>

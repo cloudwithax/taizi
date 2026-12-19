@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,8 +53,29 @@ fun SearchScreen(
     onGameClick: (Game) -> Unit,
     onBack: () -> Unit
 ) {
+    val uiState by viewModel.uiState.collectAsState()
     var query by remember { mutableStateOf("") }
-    val allGames = remember { viewModel.getAllGames() }
+    var editingGame by remember { mutableStateOf<Game?>(null) }
+    val allGames = remember(uiState) { viewModel.getAllGames() }
+
+    editingGame?.let { target ->
+        val targetSystemName = remember(uiState, target.systemId) {
+            viewModel.getSystemById(target.systemId)?.name ?: target.systemId
+        }
+        EditGameDialog(
+            game = target,
+            systemName = targetSystemName,
+            accent = accentFor(target.systemId).primary,
+            onSave = { updated ->
+                viewModel.updateGame(target.path, target.systemId, updated)
+                editingGame = null
+            },
+            onScrape = { draft, callback ->
+                viewModel.scrapeSingleGame(draft, callback)
+            },
+            onDismiss = { editingGame = null }
+        )
+    }
 
     val (initIndex, initOffset) = viewModel.getSearchScroll()
     val gridState = rememberLazyGridState(
@@ -66,7 +88,7 @@ fun SearchScreen(
         }.collect { (i, off) -> viewModel.setSearchScroll(i, off) }
     }
 
-    val results = remember(query) {
+    val results = remember(query, allGames) {
         val q = query.trim()
         if (q.isEmpty()) emptyList()
         else allGames.asSequence()
@@ -138,6 +160,7 @@ fun SearchScreen(
                         game = game,
                         accent = accentFor(game.systemId).primary,
                         onClick = { onGameClick(game) },
+                        onLongClick = { editingGame = game },
                         onFavoriteClick = { favorite ->
                             viewModel.toggleFavorite(game.path, favorite)
                         }

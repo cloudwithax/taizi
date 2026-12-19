@@ -181,32 +181,13 @@ class LibraryRepositoryImpl(
 
                 boxArtDao.deleteNonGameMatches()
 
-                // Restore scraped names, art paths and metadata from the database.
-                // The scraped title matters as much as the art: arcade sets are
-                // named things like "mslug3.zip" on disk, so dropping the title
-                // here would leave the grid showing filenames after every rescan.
+                // Restore manual path overrides, then scraped/edited names, art
+                // paths and metadata from the database. Applying path overrides
+                // first ensures edited metadata keyed by the custom path is found.
+                val pathOverrides = localDataSource.getGamePathOverrides()
                 val allArt = boxArtDao.getAll().associateBy { it.romPath }
                 for ((systemId, games) in gamesBySystem) {
-                    gamesBySystem[systemId] = games.map { game ->
-                        val entry = allArt[game.path] ?: return@map game
-                        game.copy(
-                            name = entry.gameName.ifBlank { game.name },
-                            boxArtPath = entry.artPath.takeIf {
-                                it.isNotBlank() && File(it).exists()
-                            },
-                            metadata = GameMetadata(
-                                description = entry.description,
-                                genre = entry.genre,
-                                developer = entry.developer,
-                                publisher = entry.publisher,
-                                releaseDate = entry.releaseDate,
-                                players = entry.players,
-                                rating = entry.rating
-                            )
-                        )
-                    }
-                        // The earlier sort ran before the scraped names landed.
-                        .sortedBy { it.name.lowercase() }
+                    gamesBySystem[systemId] = applyOverridesAndMetadata(games, pathOverrides, allArt)
                 }
 
                 // Only surface systems that actually have ROMs on disk, and make
@@ -288,7 +269,7 @@ class LibraryRepositoryImpl(
 
         // Count ROM files (quick check, no full scan yet)
         val romExts = def.extensions.map { it.lowercase() }.toSet()
-        val fileCount = countFilesWithExtension(folder, romExts, maxDepth = 2)
+        val fileCount = countFilesWithExtension(folder, systemId, romExts, maxDepth = 2)
 
         // Provide default emulator config
         val defaultEmulator = getDefaultEmulatorConfig(def)
@@ -324,13 +305,14 @@ class LibraryRepositoryImpl(
 
     private fun isSkippableDir(name: String): Boolean {
         val lower = name.lowercase()
-        return lower in SKIP_DIRS || lower.startsWith(".")
+        return lower in SKIP_DIRS || lower.startsWith(".") || isAddonDirectory(name)
     }
 
-    private fun isRomFile(file: File, validExtensions: Set<String>): Boolean {
+    private fun isRomFile(file: File, systemId: String, validExtensions: Set<String>): Boolean {
         val name = file.name
         if (name.startsWith(".") || name.startsWith("_")) return false
         if (name.lowercase() in SKIP_FILES) return false
+        if (isNonBootableAddonFile(name, systemId)) return false
         val ext = ".${file.extension.lowercase()}"
         if (ext in validExtensions) return true
         if (ext !in ARCHIVE_EXTENSIONS) return false
@@ -360,6 +342,7 @@ class LibraryRepositoryImpl(
 
     private fun countFilesWithExtension(
         folder: File,
+        systemId: String,
         extensions: Set<String>,
         maxDepth: Int = 2
     ): Int {
@@ -370,7 +353,7 @@ class LibraryRepositoryImpl(
                 if (file.isDirectory) {
                     if (isSkippableDir(file.name)) return@forEach
                     scan(file, depth + 1)
-                } else if (isRomFile(file, extensions)) {
+                } else if (isRomFile(file, systemId, extensions)) {
                     count++
                 }
             }
@@ -400,7 +383,7 @@ class LibraryRepositoryImpl(
                     val folderGame = folderGame(file, systemId, validExtensions)
                     if (folderGame != null) onGame(folderGame)
                     else if (depth < MAX_SCAN_DEPTH) stack.addLast(file to depth + 1)
-                } else if (isRomFile(file, validExtensions)) {
+                } else if (isRomFile(file, systemId, validExtensions)) {
                     onGame(RomCandidate(file, titleFor(file, root)))
                 }
             }
@@ -482,19 +465,43 @@ class LibraryRepositoryImpl(
         for (candidate in candidates) {
             if (candidate.file.isFile) referenced += referencedFiles(candidate.file)
         }
-        val visible = candidates.filter { it.file.absolutePath.lowercase() !in referenced }
+        val visible = candidates.filter {
+            it.file.absolutePath.lowercase() !in referenced &&
+                !isNonBootableAddonFile(it.file.name, systemId)
+        }
 
         val groups = visible.groupBy { candidate ->
             val tag = DISC_TAG.find(candidate.file.name)
             if (tag == null || !candidate.file.isFile) candidate.file.absolutePath
             else "${candidate.file.parent}/${candidate.file.name.removeRange(tag.range).lowercase()}"
         }
-        return groups.values.map { group ->
+        val built = groups.values.map { group ->
             val discs = group.sortedBy { DISC_TAG.find(it.file.name)?.groupValues?.get(1)?.toIntOrNull() ?: 0 }
             val game = parseGame(discs.first(), systemId)
             if (discs.size > 1) game.copy(discs = discs.map { GameDisc(it.file.absolutePath, it.file.name) })
             else game
         }
+
+        // On platforms where updates/patches share the base ROM extension (Switch,
+        // 3DS, Wii U, PS3, Vita, ...), untagged versioned updates can sit next to
+        // the base game and clean to the same title. Keep the most likely bootable
+        // base file rather than listing or preferring an update over it.
+        if (systemId !in UPDATE_CAPABLE_SYSTEMS || built.size <= 1) return built
+        return built
+            .groupBy { game ->
+                if (game.isMultiDisc) game.path
+                else game.name.lowercase().ifBlank { game.path }
+            }
+            .values
+            .map { sameTitle ->
+                if (sameTitle.size == 1) sameTitle.first()
+                else sameTitle.maxWith(
+                    compareBy<Game>(
+                        { bootableBaseScore(File(it.path).name, systemId) },
+                        { it.size }
+                    )
+                )
+            }
     }
 
     /** Lowercased absolute paths of the files a disc sheet or playlist points at. */
@@ -631,8 +638,13 @@ class LibraryRepositoryImpl(
                 val newSystems = currentLibrary.systems.map { if (it.id == systemId) newSystem else it }
                 val candidates = mutableListOf<RomCandidate>()
                 walkGames(File(newSystem.path), newSystem.id) { candidates.add(it) }
-                val newGames = buildGames(candidates, newSystem.id)
-                    .sortedBy { it.name.lowercase() }
+                val pathOverrides = localDataSource.getGamePathOverrides()
+                val allArt = boxArtDao.getForSystem(systemId).associateBy { it.romPath }
+                val newGames = applyOverridesAndMetadata(
+                    buildGames(candidates, newSystem.id),
+                    pathOverrides,
+                    allArt
+                )
 
                 val newLibrary = currentLibrary.copy(
                     systems = newSystems,
@@ -663,7 +675,11 @@ class LibraryRepositoryImpl(
             val pm = context.packageManager
             pm.getPackageInfo(packageName, 0) // Will throw if not installed
 
-            val intent = buildLaunchIntent(system, packageName, game)
+            val overrideConfig = withContext(Dispatchers.IO) {
+                localDataSource.getEmulatorOverrides()[game.systemId]
+                    ?.takeIf { it.packageName == packageName }
+            }
+            val intent = buildLaunchIntent(system, packageName, game, overrideConfig)
             context.startActivity(intent)
 
             // Update play count
@@ -675,8 +691,16 @@ class LibraryRepositoryImpl(
         }
     }
 
-    private fun buildLaunchIntent(system: System, packageName: String, game: Game): Intent {
-        if (packageName in retroArchPackages) {
+    private fun buildLaunchIntent(
+        system: System,
+        packageName: String,
+        game: Game,
+        overrideConfig: EmulatorConfig? = null
+    ): Intent {
+        val customActivity = overrideConfig?.activityName?.trim()?.takeIf { it.isNotEmpty() }
+        val isRetroArch = packageName in retroArchPackages ||
+            (!system.core.isNullOrBlank() && customActivity == null)
+        if (isRetroArch) {
             // RetroArch Android exposes RetroActivityFuture (exported=true) and
             // expects ACTION_MAIN with ROM/LIBRETRO/CONFIGFILE extras. The
             // LIBRETRO extra must be the full path to the core .so file in
@@ -721,7 +745,9 @@ class LibraryRepositoryImpl(
         // The Yuzu-derived Switch emulators read ROMs through the content
         // resolver (they stat the document), so they get a grantable
         // FileProvider URI; everyone else gets a plain file:// URI.
-        val romUri = if (packageName in providerUriPackages) {
+        val useContentUri = packageName in providerUriPackages ||
+            overrideConfig?.useContentUri == true
+        val romUri = if (useContentUri) {
             FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -734,7 +760,14 @@ class LibraryRepositoryImpl(
             setDataAndType(romUri, "application/octet-stream")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            when (packageName) {
+            if (customActivity != null) {
+                val resolvedClass = if (customActivity.startsWith(".")) {
+                    "$packageName$customActivity"
+                } else {
+                    customActivity
+                }
+                setClassName(packageName, resolvedClass)
+            } else when (packageName) {
                 "com.flycast.emulator" -> {
                     // Flycast's VIEW filter only declares scheme="file", so
                     // target the activity directly. Its native AndroidStorage
@@ -759,7 +792,9 @@ class LibraryRepositoryImpl(
                 }
                 else -> {
                     `package` = packageName
-                    if (packageName in contentSchemeOnlyPackages) {
+                    if (packageName in contentSchemeOnlyPackages ||
+                        (!useContentUri && context.packageManager.resolveActivity(this, PackageManager.MATCH_DEFAULT_ONLY) == null)
+                    ) {
                         resolveViewActivity(packageName, game)?.let {
                             setClassName(it.packageName, it.className)
                         }
@@ -821,6 +856,167 @@ class LibraryRepositoryImpl(
             }
         }
 
+    override suspend fun updateGame(
+        originalPath: String,
+        systemId: String,
+        updated: Game
+    ): Result<Game> = withContext(Dispatchers.IO) {
+        try {
+            val newPath = updated.path.trim().ifEmpty { originalPath }
+            val newFile = File(newPath)
+            val newName = updated.name.trim().ifEmpty {
+                cleanGameName(newFile.nameWithoutExtension.ifEmpty { newFile.name })
+            }
+            val newBoxArtPath = updated.boxArtPath?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedMeta = updated.metadata?.let { m ->
+                GameMetadata(
+                    description = m.description?.trim()?.takeIf { it.isNotEmpty() },
+                    releaseDate = m.releaseDate?.trim()?.takeIf { it.isNotEmpty() },
+                    genre = m.genre?.trim()?.takeIf { it.isNotEmpty() },
+                    players = m.players,
+                    rating = m.rating,
+                    developer = m.developer?.trim()?.takeIf { it.isNotEmpty() },
+                    publisher = m.publisher?.trim()?.takeIf { it.isNotEmpty() }
+                ).takeIf {
+                    it.description != null || it.releaseDate != null || it.genre != null ||
+                        it.players != null || it.rating != null || it.developer != null ||
+                        it.publisher != null
+                }
+            }
+
+            val updatedDiscs = if (newPath != originalPath) {
+                val replaced = updated.discs.map { disc ->
+                    if (disc.path == originalPath) GameDisc(newPath, newFile.name) else disc
+                }
+                if (replaced.any { it.path == newPath }) replaced
+                else if (updated.discs.size <= 1) listOf(GameDisc(newPath, newFile.name))
+                else replaced
+            } else {
+                updated.discs
+            }
+
+            val finalGame = updated.copy(
+                path = newPath,
+                name = newName,
+                size = if (newFile.isFile) newFile.length() else updated.size,
+                modified = if (newFile.exists()) newFile.lastModified() else updated.modified,
+                discs = updatedDiscs,
+                boxArtPath = newBoxArtPath,
+                metadata = normalizedMeta
+            )
+
+            val current = _library.value
+            val updatedBySystem = current.gamesBySystem.toMutableMap()
+            val list = updatedBySystem[systemId]
+            if (list != null) {
+                updatedBySystem[systemId] = list
+                    .map { if (it.path == originalPath) finalGame else it }
+                    .sortedBy { it.name.lowercase() }
+            }
+            val newLibrary = current.copy(gamesBySystem = updatedBySystem)
+            _library.value = newLibrary
+            localDataSource.saveLibraryCache(newLibrary)
+
+            boxArtDao.upsert(
+                BoxArtEntry(
+                    romPath = newPath,
+                    systemId = systemId,
+                    gameName = finalGame.name,
+                    artPath = finalGame.boxArtPath.orEmpty(),
+                    description = normalizedMeta?.description,
+                    genre = normalizedMeta?.genre,
+                    developer = normalizedMeta?.developer,
+                    publisher = normalizedMeta?.publisher,
+                    releaseDate = normalizedMeta?.releaseDate,
+                    players = normalizedMeta?.players,
+                    rating = normalizedMeta?.rating
+                )
+            )
+            if (newPath != originalPath) {
+                boxArtDao.delete(originalPath)
+                val overrides = localDataSource.getGamePathOverrides()
+                localDataSource.saveGamePathOverrides(
+                    recordPathOverride(overrides, originalPath, newPath)
+                )
+            }
+
+            Result.success(finalGame)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun scrapeSingleGame(game: Game): Result<Game?> = withContext(Dispatchers.IO) {
+        try {
+            val file = File(game.path)
+            val info = scraperService.scrapeGame(file, game.systemId, scrapeRomName(file))
+                ?: return@withContext Result.success(null)
+            val localArt = info.boxArtUrl?.let {
+                scraperService.downloadBoxArt(it, game.systemId, info.title ?: game.name)
+            }
+            val scraped = game.copy(
+                name = info.title?.takeIf { it.isNotBlank() } ?: game.name,
+                boxArtPath = localArt ?: game.boxArtPath,
+                metadata = GameMetadata(
+                    description = info.description ?: game.metadata?.description,
+                    releaseDate = info.releaseDate ?: game.metadata?.releaseDate,
+                    genre = info.genre ?: game.metadata?.genre,
+                    players = info.players ?: game.metadata?.players,
+                    rating = info.rating ?: game.metadata?.rating,
+                    developer = info.developer ?: game.metadata?.developer,
+                    publisher = info.publisher ?: game.metadata?.publisher
+                )
+            )
+            Result.success(scraped)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun applyOverridesAndMetadata(
+        games: List<Game>,
+        pathOverrides: Map<String, String>,
+        allArt: Map<String, BoxArtEntry>
+    ): List<Game> {
+        return games.map { scanned ->
+            val overriddenPath = pathOverrides[scanned.path]?.takeIf { it.isNotBlank() }
+            val withPath = if (overriddenPath != null && overriddenPath != scanned.path) {
+                val targetFile = File(overriddenPath)
+                val updatedDiscs = scanned.discs.map { disc ->
+                    if (disc.path == scanned.path) GameDisc(overriddenPath, targetFile.name) else disc
+                }
+                scanned.copy(
+                    path = overriddenPath,
+                    size = if (targetFile.isFile) targetFile.length() else scanned.size,
+                    modified = if (targetFile.exists()) targetFile.lastModified() else scanned.modified,
+                    discs = updatedDiscs
+                )
+            } else {
+                scanned
+            }
+
+            val entry = allArt[withPath.path] ?: return@map withPath
+            val meta = GameMetadata(
+                description = entry.description,
+                genre = entry.genre,
+                developer = entry.developer,
+                publisher = entry.publisher,
+                releaseDate = entry.releaseDate,
+                players = entry.players,
+                rating = entry.rating
+            ).takeIf {
+                it.description != null || it.genre != null || it.developer != null ||
+                    it.publisher != null || it.releaseDate != null || it.players != null ||
+                    it.rating != null
+            }
+            withPath.copy(
+                name = entry.gameName.ifBlank { withPath.name },
+                boxArtPath = entry.artPath.takeIf { it.isNotBlank() && File(it).exists() },
+                metadata = meta
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
     override suspend fun getEmulatorConfig(systemId: String): EmulatorConfig? {
         val system = _library.value.systems.find { it.id == systemId } ?: return null
         return EmulatorConfig(
@@ -850,8 +1046,19 @@ class LibraryRepositoryImpl(
 
     override suspend fun getPlayersForSystem(systemId: String): List<EmulatorConfig> =
         withContext(Dispatchers.IO) {
-            val def = systemDefinitions[systemId] ?: return@withContext emptyList()
             val players = linkedSetOf<EmulatorConfig>()
+
+            // User-added custom players for this system come first so they're
+            // easy to find and select.
+            localDataSource.getCustomPlayers()[systemId].orEmpty().forEach { custom ->
+                val pkg = custom.packageName?.takeIf { it.isNotBlank() } ?: return@forEach
+                players += custom.copy(
+                    isCustom = true,
+                    isInstalled = isPackageInstalled(pkg)
+                )
+            }
+
+            val def = systemDefinitions[systemId] ?: return@withContext players.toList()
 
             // Standalones that actually handle this platform, if installed.
             standaloneEmulators[systemId]?.forEach { (pkg, label) ->
@@ -892,6 +1099,53 @@ class LibraryRepositoryImpl(
             players.toList()
         }
 
+    override suspend fun addCustomPlayer(systemId: String, config: EmulatorConfig) =
+        withContext(Dispatchers.IO) {
+            val pkg = config.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext
+            val clean = config.copy(
+                type = config.type.trim().ifEmpty { installedLabel(pkg) ?: pkg },
+                packageName = pkg,
+                core = config.core?.trim()?.takeIf { it.isNotEmpty() },
+                activityName = config.activityName?.trim()?.takeIf { it.isNotEmpty() },
+                isCustom = true,
+                isInstalled = isPackageInstalled(pkg)
+            )
+            val all = localDataSource.getCustomPlayers().toMutableMap()
+            val list = all[systemId].orEmpty().filterNot {
+                it.packageName == clean.packageName &&
+                    it.core == clean.core &&
+                    it.activityName == clean.activityName
+            } + clean
+            all[systemId] = list
+            localDataSource.saveCustomPlayers(all)
+        }
+
+    override suspend fun removeCustomPlayer(systemId: String, config: EmulatorConfig) =
+        withContext(Dispatchers.IO) {
+            val all = localDataSource.getCustomPlayers().toMutableMap()
+            val updated = all[systemId].orEmpty().filterNot {
+                it.packageName == config.packageName &&
+                    it.core == config.core &&
+                    it.activityName == config.activityName
+            }
+            if (updated.isEmpty()) all.remove(systemId) else all[systemId] = updated
+            localDataSource.saveCustomPlayers(all)
+        }
+
+    override suspend fun getInstalledApps(): List<InstalledApp> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        pm.queryIntentActivities(launchIntent, 0)
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == context.packageName) return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                InstalledApp(label = label, packageName = pkg)
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase() }
+    }
+
     /**
      * Every system whose configured player can no longer launch a game, paired
      * with the best installed replacement. Cheap enough to run on every resume:
@@ -908,7 +1162,7 @@ class LibraryRepositoryImpl(
                 // The label was resolved while the app was still installed, so
                 // the stored type is the only name we can still show for it.
                 missingLabel = system.emulatorType.ifBlank { pkg.orEmpty() },
-                replacement = getPlayersForSystem(system.id).firstOrNull()
+                replacement = getPlayersForSystem(system.id).firstOrNull { it.isInstalled }
             )
         }
     }
@@ -1855,8 +2109,36 @@ class LibraryRepositoryImpl(
             // aren't standalone games.
             "manual", "music", "snap", "snaps", "wheel", "fanart", "titlescreens",
             "miximages", "3dboxes", "backcovers", "physicalmedia", "thumbnails",
-            "update", "updates", "dlc"
+            "update", "updates", "dlc", "dlcs", "patch", "addon", "addons", "add-ons",
+            "title updates", "titleupdates"
         )
+        // Systems where installable updates/DLC/patches share the base ROM
+        // extension (.nsp/.xci, .cia, .wua/.wud, .pkg, .vpk, etc.).
+        val UPDATE_CAPABLE_SYSTEMS = setOf(
+            "switch", "3ds", "wiiu", "wii", "ps3", "psvita", "psp", "xbox360", "xbox"
+        )
+        private val SWITCH_TITLE_ID = Regex("(?<![0-9a-fA-F])0100([0-9a-fA-F]{12})(?![0-9a-fA-F])")
+        private val NINTENDO_3DS_ADDON_ID = Regex("(?<![0-9a-fA-F])000400(0e|8c)[0-9a-fA-F]{8}(?![0-9a-fA-F])", RegexOption.IGNORE_CASE)
+        private val NINTENDO_3DS_BASE_ID = Regex("(?<![0-9a-fA-F])00040000[0-9a-fA-F]{8}(?![0-9a-fA-F])", RegexOption.IGNORE_CASE)
+        private val WIIU_ADDON_ID = Regex("(?<![0-9a-fA-F])000500(0e|0c)[0-9a-fA-F]{8}(?![0-9a-fA-F])", RegexOption.IGNORE_CASE)
+        private val WIIU_BASE_ID = Regex("(?<![0-9a-fA-F])00050000[0-9a-fA-F]{8}(?![0-9a-fA-F])", RegexOption.IGNORE_CASE)
+        // Unambiguous bracket/paren tags that always mark an update/DLC/add-on.
+        private val BRACKETED_ADDON_TAG = Regex(
+            "[\\[(](?:[^\\])]*\\b)?(?:upd|update|updates|dlc|add-?on|title[\\s._-]?update|tu\\d+|hotfix|language[\\s._-]?pack|voice[\\s._-]?pack)(?:\\b[^\\])]*)?[\\])]",
+            RegexOption.IGNORE_CASE
+        )
+        // Separator-delimited update/DLC/patch tokens for update-capable systems.
+        private val SEPARATOR_ADDON_TOKEN = Regex(
+            "(?:[\\s._\\-\\[(])(?:upd|update|updates|dlc|add-?on|patch|title[\\s._-]?update|hotfix)(?=[\\s._\\-\\])]|\\d|$)",
+            RegexOption.IGNORE_CASE
+        )
+        private val ADDON_DIR_REGEX = Regex(
+            "(?:[\\[(][^\\])]*(?:\\b(?:upd|update|updates|dlc|dlcs|patch|patches|add-?ons?)\\b)[^\\])]*[\\])])|(?:(?:^|[\\s._-])(?:updates?|dlcs?|patches|add-?ons?)$)",
+            RegexOption.IGNORE_CASE
+        )
+        private val BASE_TAG = Regex("[\\[(]\\s*(?:base|v0)\\s*[\\])]", RegexOption.IGNORE_CASE)
+        private val SWITCH_NONZERO_VERSION = Regex("\\[v(\\d+)]", RegexOption.IGNORE_CASE)
+        private val SEMVER_VERSION_TAG = Regex("[\\[(]v\\d+\\.\\d+(?:\\.\\d+)?[\\])]", RegexOption.IGNORE_CASE)
         // Folders that hold a game's files but are never named after it.
         val CONTAINER_DIRS = setOf("code", "content", "meta", "ps3_game", "usrdir", "sce_sys")
         val GENERIC_ROM_NAME = Regex(
@@ -1877,5 +2159,89 @@ class LibraryRepositoryImpl(
             "gamelist.xml", "systeminfo.txt", "metadata.txt", "_info.txt",
             "desktop.ini", "thumbs.db", ".ds_store"
         )
+
+        internal fun isAddonDirectory(dirName: String): Boolean {
+            return ADDON_DIR_REGEX.containsMatchIn(dirName)
+        }
+
+        /**
+         * Returns true when [fileName] is a non-bootable update, DLC, patch, or
+         * add-on file that shares the same extension as a bootable ROM.
+         */
+        internal fun isNonBootableAddonFile(fileName: String, systemId: String): Boolean {
+            val stem = fileName.substringBeforeLast('.')
+
+            // Deterministic Nintendo Title ID checks first.
+            when (systemId) {
+                "switch" -> {
+                    val match = SWITCH_TITLE_ID.find(stem)
+                    if (match != null) {
+                        val suffix = match.groupValues[1].takeLast(3)
+                        // Base games end in 000; 800 is always an update and
+                        // anything else is DLC.
+                        if (suffix != "000") return true
+                    }
+                }
+                "3ds" -> if (NINTENDO_3DS_ADDON_ID.containsMatchIn(stem)) return true
+                "wiiu" -> if (WIIU_ADDON_ID.containsMatchIn(stem)) return true
+            }
+
+            if (BRACKETED_ADDON_TAG.containsMatchIn(stem)) return true
+            if (systemId in UPDATE_CAPABLE_SYSTEMS && SEPARATOR_ADDON_TOKEN.containsMatchIn(stem)) {
+                return true
+            }
+            return false
+        }
+
+        /**
+         * Ranks same-title ROM candidates so a bootable base game always beats
+         * an untagged update/versioned file when both exist for the same game.
+         */
+        internal fun bootableBaseScore(fileName: String, systemId: String): Int {
+            val stem = fileName.substringBeforeLast('.')
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            var score = 0
+
+            if (BASE_TAG.containsMatchIn(stem)) score += 100
+            when (systemId) {
+                "switch" -> {
+                    val tid = SWITCH_TITLE_ID.find(stem)
+                    if (tid != null && tid.groupValues[1].endsWith("000")) score += 100
+                    if (ext == "xci" || ext == "xcz") score += 20
+                    val ver = SWITCH_NONZERO_VERSION.find(stem)?.groupValues?.get(1)?.toLongOrNull()
+                    if (ver != null && ver >= 65536L) score -= 50
+                }
+                "3ds" -> if (NINTENDO_3DS_BASE_ID.containsMatchIn(stem)) score += 100
+                "wiiu" -> if (WIIU_BASE_ID.containsMatchIn(stem)) score += 100
+            }
+            if (SEMVER_VERSION_TAG.containsMatchIn(stem)) score -= 25
+            return score
+        }
+
+        /**
+         * Updates the `originalScannedPath -> customPath` override map when a
+         * game's path changes from [oldPath] to [newPath], preserving the
+         * original scanned key across chained edits and dropping the override
+         * if the user reverts back to the original scanned path.
+         */
+        internal fun recordPathOverride(
+            existing: Map<String, String>,
+            oldPath: String,
+            newPath: String
+        ): Map<String, String> {
+            if (oldPath == newPath) return existing
+            val mutable = existing.toMutableMap()
+            val priorOriginal = mutable.entries.firstOrNull { it.value == oldPath }?.key
+            if (priorOriginal != null) {
+                if (priorOriginal == newPath) {
+                    mutable.remove(priorOriginal)
+                } else {
+                    mutable[priorOriginal] = newPath
+                }
+            } else {
+                mutable[oldPath] = newPath
+            }
+            return mutable
+        }
     }
 }

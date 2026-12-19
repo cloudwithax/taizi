@@ -29,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,9 +38,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.taizi.data.notifications.TaiziNotificationListener
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.util.Date
@@ -51,6 +54,7 @@ fun StatusBar(modifier: Modifier = Modifier) {
     var batteryLevel by remember { mutableIntStateOf(100) }
     var isCharging by remember { mutableStateOf(false) }
     var clock by remember { mutableStateOf(currentClock(context)) }
+    val notificationIcons by TaiziNotificationListener.icons.collectAsState()
 
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -86,6 +90,32 @@ fun StatusBar(modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            if (notificationIcons.isNotEmpty()) {
+                Spacer(modifier = Modifier.width(10.dp))
+                val maxVisible = 6
+                val visible = notificationIcons.take(maxVisible)
+                val overflow = (notificationIcons.size - maxVisible).coerceAtLeast(0)
+                visible.forEach { item ->
+                    val imageBitmap = remember(item.key, item.postTime) {
+                        item.icon.asImageBitmap()
+                    }
+                    Icon(
+                        bitmap = imageBitmap,
+                        contentDescription = item.packageName,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                if (overflow > 0) {
+                    Text(
+                        text = "+$overflow",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.weight(1f))
 

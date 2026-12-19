@@ -135,6 +135,9 @@ class MainViewModel @Inject constructor(
     private val _playersForSystem = MutableStateFlow<List<EmulatorConfig>>(emptyList())
     val playersForSystem: StateFlow<List<EmulatorConfig>> = _playersForSystem.asStateFlow()
 
+    private val _installedApps = MutableStateFlow<List<InstalledApp>>(emptyList())
+    val installedApps: StateFlow<List<InstalledApp>> = _installedApps.asStateFlow()
+
     /** Every platform whose player is missing, for the inline warnings. */
     private val _playerIssues = MutableStateFlow<List<PlayerIssue>>(emptyList())
     val playerIssues: StateFlow<List<PlayerIssue>> = _playerIssues.asStateFlow()
@@ -380,9 +383,56 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun loadInstalledApps() {
+        viewModelScope.launch {
+            _installedApps.value = repository.getInstalledApps()
+        }
+    }
+
+    fun addCustomPlayer(systemId: String, config: EmulatorConfig, selectImmediately: Boolean = true) {
+        viewModelScope.launch {
+            repository.addCustomPlayer(systemId, config)
+            if (selectImmediately) {
+                repository.setEmulatorConfig(systemId, config.copy(isCustom = true))
+            }
+            _playersForSystem.value = repository.getPlayersForSystem(systemId)
+            refreshPlayerIssues()
+        }
+    }
+
+    fun removeCustomPlayer(systemId: String, config: EmulatorConfig) {
+        viewModelScope.launch {
+            repository.removeCustomPlayer(systemId, config)
+            _playersForSystem.value = repository.getPlayersForSystem(systemId)
+            refreshPlayerIssues()
+        }
+    }
+
     fun toggleFavorite(gamePath: String, favorite: Boolean) {
         viewModelScope.launch {
             repository.updateGameFavorite(gamePath, favorite)
+        }
+    }
+
+    fun updateGame(
+        originalPath: String,
+        systemId: String,
+        updated: Game,
+        onComplete: (Result<Game>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.updateGame(originalPath, systemId, updated)
+            onComplete(result)
+        }
+    }
+
+    fun scrapeSingleGame(
+        game: Game,
+        onComplete: (Result<Game?>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = repository.scrapeSingleGame(game)
+            onComplete(result)
         }
     }
 
